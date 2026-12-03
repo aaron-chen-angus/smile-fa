@@ -133,7 +133,9 @@ async function finishTest(buffers) {
 
   // Optional: send the result to a Google Sheet (opt-in via config/integrations.json).
   // Fails silently so it never blocks the result screen.
-  sendToGoogleSheet(result, ctx.cfg);
+  // FA-1 (SMILE-CombinedReport): also pass the emotion summary so the per-phase
+  // expression % can be written to the separate "Emotions" tab. Results tab unchanged.
+  sendToGoogleSheet({ ...result, emotion: emotionSummary }, ctx.cfg);
 }
 
 function buildMeta() {

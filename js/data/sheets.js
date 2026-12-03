@@ -12,6 +12,12 @@
  * The row is a FLAT object whose keys match the Google Sheet header row exactly
  * (see README "Google Sheets" section / buildRow below).
  *
+ * SMILE-CombinedReport addition (FA-1): the payload also carries
+ * `emotion_phases`, a small per-phase summary of the expression stream
+ * (mean % of each of the 7 expressions + dominant label). The Apps Script writes
+ * it to a SEPARATE "Emotions" tab. The Results tab, buildRow() and every
+ * computation are unchanged; emotion never feeds any asymmetry score.
+ *
  * @module data/sheets
  */
 
@@ -28,6 +34,9 @@ export const METRIC_COLUMNS = [
   // Pucker / snarl (P/N)
   'P01', 'P02', 'N01', 'N02',
 ];
+
+/** Expression order produced by vision/emotion.js (EXPRESSIONS). */
+export const EMOTION_KEYS = ['neutral', 'happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised'];
 
 /** Metric fields emitted per metric id: value, L, R, flag. */
 function metricCells(metrics, id) {
@@ -89,10 +98,46 @@ export function buildRow(result, cfg) {
 }
 
 /**
+ * Per-phase expression summary for the "Emotions" tab (FA-1).
+ * Uses the raw 5 Hz samples already collected by EmotionSampler; no new
+ * analysis. One entry per phase that has samples.
+ * @param {{series?: Array<{phase:string, p:number[]}>}|null} summary EmotionSampler.summary()
+ * @returns {Array<Record<string, string|number>>}
+ */
+export function buildEmotionPhases(summary) {
+  const series = summary && Array.isArray(summary.series) ? summary.series : [];
+  const byPhase = {};
+  for (const s of series) {
+    if (!s || !s.phase || !Array.isArray(s.p)) continue;
+    (byPhase[s.phase] = byPhase[s.phase] || []).push(s.p);
+  }
+  return Object.keys(byPhase).sort().map((phase) => {
+    const arr = byPhase[phase];
+    const n = arr.length;
+    const counts = EMOTION_KEYS.map(() => 0);
+    for (const p of arr) {
+      let best = 0;
+      for (let i = 1; i < EMOTION_KEYS.length; i++) if ((p[i] || 0) > (p[best] || 0)) best = i;
+      counts[best] += 1;
+    }
+    let dom = 0;
+    for (let i = 1; i < counts.length; i++) if (counts[i] > counts[dom]) dom = i;
+    const row = { phase, n_samples: n };
+    EMOTION_KEYS.forEach((k, i) => {
+      const mean = arr.reduce((a, p) => a + (Number(p[i]) || 0), 0) / n;
+      row[`${k}_pct`] = Math.round(mean * 1000) / 10;
+    });
+    row.dominant = EMOTION_KEYS[dom];
+    row.dominant_pct = Math.round((counts[dom] / n) * 1000) / 10;
+    return row;
+  });
+}
+
+/**
  * Send a completed assessment to the configured Google Sheet, if enabled.
  * Fails silently (logs a warning) so a network problem never blocks the UI.
  *
- * @param {object} result analyzeSession output
+ * @param {object} result analyzeSession output (optionally with .emotion = EmotionSampler.summary())
  * @param {object} cfg { integrations } config
  * @returns {Promise<boolean>} true if a request was sent
  */
@@ -109,6 +154,9 @@ export async function sendToGoogleSheet(result, cfg) {
   }
 
   const row = buildRow(result, cfg);
+  // FA-1: per-phase expression summary for the separate "Emotions" tab.
+  // The Results tab ignores this key (its header list is unchanged).
+  try { row.emotion_phases = buildEmotionPhases(result.emotion); } catch { row.emotion_phases = []; }
   try {
     await fetch(gs.webAppUrl, {
       method: 'POST',
